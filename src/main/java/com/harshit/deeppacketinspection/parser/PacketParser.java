@@ -3,10 +3,6 @@ package com.harshit.deeppacketinspection.parser;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 
-/**
- * Manual packet parser – mirrors the C++ PacketParser.
- * Parses Ethernet → IPv4 → TCP/UDP layers using {@link ByteBuffer} with BIG_ENDIAN order.
- */
 public class PacketParser {
 
     // ── Protocol constants ───────────────────────────────────────────────────
