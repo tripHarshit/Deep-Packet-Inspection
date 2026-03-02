@@ -1,63 +1,124 @@
-# Deep Packet Inspection (DPI) Spring Boot Project
 
-## Introduction
-This project is a Deep Packet Inspection (DPI) engine with a RESTful API built using Spring Boot (Java). It allows you to upload PCAP files, apply filtering rules (block/unblock IPs, domains, ports, apps), and download the filtered output. The backend includes a pure-Java PCAP parser and supports rule persistence across uploads.
+# Deep Packet Inspection (DPI) Engine – Java 21, Multi-Threaded
 
-## Architecture Overview
+## Project Overview
+High-performance Deep Packet Inspection engine in Java 21, featuring a modern multi-threaded pipeline and REST API via Spring Boot. Supports real-time traffic analysis, dynamic rule management, and efficient PCAP processing.
 
-- **Spring Boot REST API**: Handles file upload, rule management, and output download.
-- **DPI Engine**: Processes PCAP files, applies rules, and generates filtered output.
-- **Rule Manager**: Manages block/unblock rules for IPs, domains, ports, and apps.
-- **PCAP Parser**: Pure Java implementation for reading and writing PCAP files.
+## System Architecture
 
-
-### Visual Overview
+**Packet Pipeline:**
 
 ```
-       +-------------------+
-       |   REST Endpoints  |
-       +-------------------+
-            |
-            v
-       +-------------------+
-       |   DPI Engine      |
-       +-------------------+
-        /     |      |     \
-       v      v      v      v
-   +-----------+ +-----------+ +-------------------+ +-------------------+
-   | Load      | | Connection| |   Rule Manager    | |   PCAP Parser     |
-   | Balancer  | | Tracker   | +-------------------+ +-------------------+
-   +-----------+ +-----------+         |                    |
-       \      |      /            |                    |
-        \     |     /             |                    |
-         \    |    /              |                    |
-          v   v   v               v                    v
-       +-------------------+   +-------------------+ +-------------------+
-       |   Packet Filter   |   |   Output File     | |   Reports/Stats   |
-       +-------------------+   +-------------------+ +-------------------+
+┌────────────────────┐
+│  PcapFileReader    │  (reads .pcap, Pcap4j)
+└─────────┬──────────┘
+               │
+               ▼
+    Consistent Hash (FiveTuple)
+               │
+               ▼
+┌────────────────────┐
+│  LoadBalancer(s)   │  (Consistent Hashing)
+└─────────┬──────────┘
+               │
+               ▼
+┌────────────────────┐
+│ FastPathProcessor  │  (Stateful Inspection)
+└─────────┬──────────┘
+               │
+               ▼
+┌────────────────────┐
+│ Output Queue       │
+└─────────┬──────────┘
+               │
+               ▼
+┌────────────────────┐
+│ PcapFileWriter     │  (Virtual Thread)
+└────────────────────┘
 ```
 
-## Files & Folders
+**Threading Model:**
+- Consistent Hashing on FiveTuple ensures all packets of a connection are always processed by the same FastPath thread (flow affinity).
+- LoadBalancers and FastPathProcessors run as dedicated threads; output writing uses Java 21 Virtual Threads for high throughput.
 
-- `src/main/java/com/harshit/deeppacketinspection/`
-  - `DeepPacketInspectionApplication.java` (Spring Boot main class)
-  - Controllers: REST API endpoints
-  - Services: DPI engine logic
-  - RuleManager: Rule storage and logic
-- `src/main/resources/`
-  - `application.properties` (Spring config)
-- `Packet_analyzer-main/`
-  - C++ DPI engine (not required for Java-only usage)
-  - `test_dpi.pcap` (sample PCAP file)
-- `pom.xml` (Maven dependencies)
+## Key Features
 
-## How to Run
+- **Java 21:**
+   - Uses Java Records (e.g., `FiveTuple`) for immutable flow keys.
+   - Virtual Threads for non-blocking, scalable output writing.
+- **Multi-Threaded Pipeline:**
+   - Consistent hashing for flow affinity and parallelism.
+   - Each FastPathProcessor maintains its own connection state (no locking needed).
+- **Manual Protocol Parsing:**
+   - TLS SNI, HTTP Host, DNS, and QUIC parsing done manually (no heavy libraries).
+- **Spring Boot REST API:**
+   - `/api/dpi/stats` – Real-time statistics
+   - `/api/rules` – Dynamic rule management (block/unblock IP, domain, port, app)
 
-1. **Build the Project**
-   ```sh
-   ./mvnw clean package -DskipTests
-   ```
-2. **Start the Server**
+## Getting Started
+
+1. **Build:**
+    ```sh
+    ./mvnw clean package -DskipTests
+    ```
+2. **Run as CLI:**
+    ```sh
+    java -jar target/DeepPacketInspection-0.0.1-SNAPSHOT.jar <input.pcap> [output.pcap] [rules.txt]
+    ```
+    - `input.pcap`: Input file (required)
+    - `output.pcap`: Output file (default: output.pcap)
+    - `rules.txt`: Optional rules file
+3. **Run as Web API:**
+    ```sh
+    java -jar target/DeepPacketInspection-0.0.1-SNAPSHOT.jar
+    ```
+    - Access REST endpoints at `http://localhost:8080/api/`
+
+## API Reference
+
+- **/api/dpi/stats** – Get live DPI statistics (JSON)
+- **/api/rules** – List, add, or remove filtering rules (IP, domain, port, app)
+
+---
+
+**Architecture Visual Summary:**
+
+```
+            ┌─────────────────┐
+            │  Reader Thread  │
+            │  (PcapReader)   │
+            └────────┬────────┘
+             │
+      ┌──────────────┴──────────────┐
+      │ Consistent Hash (FiveTuple) │
+      ▼                             ▼
+    ┌─────────────────┐           ┌─────────────────┐
+    │  LB0 Thread     │           │  LB1 Thread     │
+    │  (LoadBalancer) │           │  (LoadBalancer) │
+    └────────┬────────┘           └────────┬────────┘
+         │                             │
+      ┌──────┴──────┐               ┌──────┴──────┐
+      │hash % n     │               │hash % n     │
+      ▼             ▼               ▼             ▼
+┌──────────┐ ┌──────────┐   ┌──────────┐ ┌──────────┐
+│FP0 Thread│ │FP1 Thread│   │FP2 Thread│ │FP3 Thread│
+│(FastPath) │ │(FastPath) │   │(FastPath) │ │(FastPath) │
+└─────┬────┘ └─────┬────┘   └─────┬────┘ └─────┬────┘
+      │            │              │            │
+      └────────────┴──────────────┴────────────┘
+              │
+              ▼
+      ┌───────────────────────┐
+      │   Output Queue        │
+      └───────────┬───────────┘
+              │
+              ▼
+      ┌───────────────────────┐
+      │  Output Writer Thread │
+      │  (Virtual Thread)     │
+      └───────────────────────┘
+```
+* Consistent Hash: `fiveTuple.hashCode() % numLoadBalancers` (LB assignment), then `% fpsPerLb` (FP assignment)
    ```sh
    java -jar target/DeepPacketInspection-0.0.1-SNAPSHOT.jar
    ```
