@@ -21,7 +21,7 @@ public record FiveTuple(int srcIp, int dstIp, int srcPort, int dstPort, int prot
 
     /**
      * Consistent hash used by the Load Balancer to assign flows to FastPath threads.
-     * Mirrors the C++ FiveTupleHash using the boost-style hash_combine constant 0x9e3779b9.
+     * Uses the boost-style hash_combine constant 0x9e3779b9.
      */
     @Override
     public int hashCode() {
